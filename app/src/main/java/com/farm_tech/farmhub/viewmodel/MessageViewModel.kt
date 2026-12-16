@@ -8,6 +8,7 @@ import com.farm_tech.farmhub.models.message.SendMessageResponse
 import com.farm_tech.farmhub.models.messaging.MessageItemResponse
 import com.farm_tech.farmhub.models.messaging.ThreadResponse
 import com.farm_tech.farmhub.network.ErrorMapper
+import com.farm_tech.farmhub.network.ApiException
 import com.farm_tech.farmhub.network.NetworkResult
 import com.farm_tech.farmhub.repository.MessageRepository
 import com.farm_tech.farmhub.session.UserSession
@@ -15,6 +16,7 @@ import com.farm_tech.farmhub.util.FriendlyDateTimeFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 sealed class SendMessageUiState {
     data object Idle : SendMessageUiState()
@@ -68,6 +70,8 @@ class MessageViewModel(
     private data class PendingSend(
         val message: String,
         val attachmentUri: Uri?,
+        val recipientId: String?,
+        val conversationId: String,
         val recipientPhone: String?
     )
 
@@ -87,17 +91,34 @@ class MessageViewModel(
     val selectedThreadId: StateFlow<String?> = _selectedThreadId
 
     private var lastFailedSend: PendingSend? = null
+    private var conversationLoadJob: Job? = null
 
     fun loadThreads(force: Boolean = false) {
         if (_threadsState.value is ThreadsUiState.Loading) return
         Log.d("MessageViewModel", "loadThreads(force=$force) starting")
         _threadsState.value = ThreadsUiState.Loading
         viewModelScope.launch {
+            // Conversation responses contain both people. Resolve our profile first so the
+            // mapper never selects the signed-in user as the outgoing recipient.
+            if (UserSession.userId.isNullOrBlank()) {
+                messageRepository.hydrateSessionFromProfileIfNeeded()
+            }
             when (val result = messageRepository.getThreads(force)) {
                 is NetworkResult.Success -> {
-                    val list = result.data.threads?.filter { it.derivedId() != null }.orEmpty()
+                    val conversations = result.data.conversations.orEmpty()
+                    val list = if (conversations.isNotEmpty()) {
+                        conversations.map { it.toThreadResponse(UserSession.userId) }
+                    } else {
+                        result.data.threads.orEmpty()
+                    }.filter {
+                        // A farmer may start a support chat before a specialist is
+                        // available. Keep that pending thread usable; the dashboard
+                        // claims it when a specialist opens it.
+                        it.conversationLookupId() != null &&
+                            it.derivedId() != null
+                    }
                     if (list.isEmpty()) {
-                        _threadsState.value = ThreadsUiState.Empty
+                        bootstrapFirstConversation()
                     } else {
                         _threadsState.value = ThreadsUiState.Success(list)
                         val currentSelection = _selectedThreadId.value
@@ -110,9 +131,41 @@ class MessageViewModel(
                         }
                     }
                 }
-                is NetworkResult.Empty -> _threadsState.value = ThreadsUiState.Empty
+                is NetworkResult.Empty -> bootstrapFirstConversation()
                 is NetworkResult.Error -> _threadsState.value =
                     ThreadsUiState.Error(ErrorMapper.toUserMessage(result.exception))
+                NetworkResult.Loading -> Unit
+            }
+        }
+    }
+
+    private fun bootstrapFirstConversation() {
+        _threadsState.value = ThreadsUiState.Loading
+        viewModelScope.launch {
+            when (val result = messageRepository.bootstrapConversation()) {
+                is NetworkResult.Success -> {
+                    val thread = result.data.toThreadResponse(UserSession.userId)
+                    val conversationId = thread.conversationLookupId()
+                    if (conversationId.isNullOrBlank()) {
+                        _threadsState.value = ThreadsUiState.Empty
+                        _conversationState.value = ConversationUiState.Idle
+                        return@launch
+                    }
+                    _threadsState.value = ThreadsUiState.Success(listOf(thread))
+                    // A new pending conversation has no messages yet. Avoid an
+                    // immediate read request that older server versions can
+                    // report as 404 before the first message is written.
+                    _selectedThreadId.value = conversationId
+                    _conversationState.value = ConversationUiState.Empty
+                }
+                is NetworkResult.Empty -> {
+                    _threadsState.value = ThreadsUiState.Empty
+                    _conversationState.value = ConversationUiState.Idle
+                }
+                is NetworkResult.Error -> {
+                    _threadsState.value = ThreadsUiState.Error(ErrorMapper.toUserMessage(result.exception))
+                    _conversationState.value = ConversationUiState.Error(ErrorMapper.toUserMessage(result.exception))
+                }
                 NetworkResult.Loading -> Unit
             }
         }
@@ -127,26 +180,40 @@ class MessageViewModel(
         }
     }
 
-    private fun loadConversation(recipientId: String, force: Boolean = false) {
-        _conversationState.value = ConversationUiState.Loading
-        viewModelScope.launch {
-            when (val result = messageRepository.getMessages(recipientId, force)) {
+    private fun loadConversation(recipientId: String, force: Boolean = false, quiet: Boolean = false) {
+        if (quiet && conversationLoadJob?.isActive == true) return
+        conversationLoadJob?.cancel()
+        val hasContent = _conversationState.value is ConversationUiState.Success ||
+            _conversationState.value is ConversationUiState.Empty
+        if (!quiet || !hasContent) _conversationState.value = ConversationUiState.Loading
+        conversationLoadJob = viewModelScope.launch {
+            val result = messageRepository.getMessages(recipientId, force)
+            if (_selectedThreadId.value != recipientId) return@launch
+            when (result) {
                 is NetworkResult.Success -> {
                     val messages = result.data.messages.orEmpty()
                     _conversationState.value =
                         if (messages.isEmpty()) ConversationUiState.Empty else ConversationUiState.Success(messages)
                 }
                 is NetworkResult.Empty -> _conversationState.value = ConversationUiState.Empty
-                is NetworkResult.Error -> _conversationState.value =
-                    ConversationUiState.Error(ErrorMapper.toUserMessage(result.exception))
+                is NetworkResult.Error -> {
+                    if (quiet && hasContent) return@launch
+                    // A missing message collection is the normal empty state
+                    // for a newly created support chat, not a broken chat UI.
+                    _conversationState.value = if (result.exception is ApiException.NotFound) {
+                        ConversationUiState.Empty
+                    } else {
+                        ConversationUiState.Error(ErrorMapper.toUserMessage(result.exception))
+                    }
+                }
                 NetworkResult.Loading -> Unit
             }
         }
     }
 
-    fun refreshSelectedConversation(force: Boolean = false) {
+    fun refreshSelectedConversation(force: Boolean = false, quiet: Boolean = false) {
         val selected = _selectedThreadId.value ?: return
-        loadConversation(selected, force)
+        loadConversation(selected, force, quiet)
     }
 
     private fun findThread(threadId: String?): ThreadResponse? {
@@ -222,30 +289,42 @@ class MessageViewModel(
         )
     }
 
-    fun sendMessage(message: String, attachmentUri: Uri?, recipientOverride: String? = null) {
+    fun sendMessage(
+        message: String,
+        attachmentUri: Uri?,
+        recipientOverride: String? = null,
+        conversationOverride: String? = null,
+        recipientPhoneOverride: String? = null
+    ) {
         if (_uiState.value is SendMessageUiState.Loading) return
         _uiState.value = SendMessageUiState.Loading
         viewModelScope.launch {
-            if (UserSession.phone.isNullOrBlank()) {
+            if (UserSession.userId.isNullOrBlank()) {
                 messageRepository.hydrateSessionFromProfileIfNeeded()
             }
             val threads = (_threadsState.value as? ThreadsUiState.Success)?.threads.orEmpty()
-            val recipientPhone = recipientOverride
+            val recipientId = recipientOverride
+                ?: messageRepository.deriveRecipientId(_selectedThreadId.value, threads)
+            val recipientPhone = recipientPhoneOverride
                 ?: messageRepository.deriveRecipientPhone(_selectedThreadId.value, threads)
-            val selectedThreadLookupId = threads.firstOrNull { thread ->
+            val selectedThreadLookupId = conversationOverride ?: threads.firstOrNull { thread ->
                 thread.conversationLookupId() == _selectedThreadId.value || thread.derivedId() == _selectedThreadId.value
             }?.conversationLookupId() ?: _selectedThreadId.value
             if (message.isBlank() && attachmentUri == null) {
                 _uiState.value = SendMessageUiState.Error("Type a message or attach a photo first.")
                 return@launch
             }
-            if (recipientPhone.isNullOrBlank()) {
-                _uiState.value = SendMessageUiState.Error("Select a conversation first.")
+            if (selectedThreadLookupId.isNullOrBlank()) {
+                _uiState.value = SendMessageUiState.Error(
+                    "Unable to open your support chat. Please try again."
+                )
                 return@launch
             }
-            lastFailedSend = PendingSend(message, attachmentUri, recipientPhone)
+            lastFailedSend = PendingSend(message, attachmentUri, recipientId, selectedThreadLookupId, recipientPhone)
 
-            when (val result = messageRepository.sendMessage(message, attachmentUri, recipientPhone)) {
+            when (val result = messageRepository.sendMessage(
+                message, attachmentUri, recipientId, selectedThreadLookupId, recipientPhone
+            )) {
                 is NetworkResult.Success -> {
                     _uiState.value = SendMessageUiState.Success(result.data)
                     lastFailedSend = null
@@ -265,7 +344,13 @@ class MessageViewModel(
 
     fun retryLastFailedMessage() {
         val pending = lastFailedSend ?: return
-        sendMessage(pending.message, pending.attachmentUri, pending.recipientPhone)
+        sendMessage(
+            pending.message,
+            pending.attachmentUri,
+            pending.recipientId,
+            pending.conversationId,
+            pending.recipientPhone
+        )
     }
 
     fun resetState() {

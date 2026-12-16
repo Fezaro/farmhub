@@ -3,7 +3,7 @@ package com.farm_tech.farmhub.models
 import androidx.lifecycle.ViewModel
 import com.farm_tech.farmhub.R
 import com.farm_tech.farmhub.repository.CommentRepository
-import com.farm_tech.farmhub.repository.StaticCommentRepository
+import com.farm_tech.farmhub.repository.EmptyCommentRepository
 
 // ---------------- Video Data ----------------
 data class VideoItem(
@@ -22,7 +22,15 @@ data class VideoItem(
     val subcategory: String = "",
     val author: String = "",
     val duration: String = "",
-    val uploadedAt: String = ""
+    val uploadedAt: String = "",
+    val streamUrl: String? = null,
+    val videoUrl: String? = null,
+    val playbackUrl: String? = null,
+    val fileUrl: String? = null,
+    val rawUrl: String? = null,
+    val mimeType: String? = null,
+    val categoryId: String = "",
+    val subcategoryId: String = ""
 )
 
 data class Comment(
@@ -35,7 +43,7 @@ val videoFilters = listOf("All", "Crop Farming", "Animal Farming", "Sector Updat
 
 // ---------------- ViewModel ----------------
 class VideoViewModel(
-    private val commentRepository: CommentRepository = StaticCommentRepository
+    private val commentRepository: CommentRepository = EmptyCommentRepository
 ) : ViewModel() {
 
     // Video feed

@@ -4,10 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,6 +18,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -52,13 +55,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import com.farm_tech.farmhub.models.media.MediaUrlNormalizer
 import com.farm_tech.farmhub.video.VideoCacheManager
@@ -88,22 +92,13 @@ private fun shouldKeepScreenOn(
     }
 }
 
-private sealed interface VideoPlayerState {
-    data object Initial : VideoPlayerState
-    data object Loading : VideoPlayerState
-    data object Buffering : VideoPlayerState
-    data object Ready : VideoPlayerState
-    data object Playing : VideoPlayerState
-    data object Paused : VideoPlayerState
-    data object Ended : VideoPlayerState
-    data class Error(val message: String) : VideoPlayerState
-}
-
 @Composable
+@androidx.annotation.OptIn(UnstableApi::class)
 fun VideoPlayer(
     url: String?,
     thumbnailUrl: String? = null,
     title: String = "Video",
+    mimeType: String? = null,
     modifier: Modifier = Modifier,
     autoPlay: Boolean = true,
     loop: Boolean = false
@@ -113,6 +108,7 @@ fun VideoPlayer(
 
     val initialUrl = remember(url) { MediaUrlNormalizer.normalize(url) }
     val initialThumbnailUrl = remember(thumbnailUrl) { MediaUrlNormalizer.normalize(thumbnailUrl) }
+    val resolvedMimeType = remember(initialUrl, mimeType) { resolveMimeType(initialUrl, mimeType) }
 
     val dataSourceFactory = remember(ApiClient.currentToken()) {
         val token = ApiClient.currentToken()
@@ -145,13 +141,20 @@ fun VideoPlayer(
     val keepScreenOn = shouldKeepScreenOn(playerState, resumeWhenStarted, startRequested)
 
     val activity = context.findActivity()
-    // Enforce landscape orientation while in fullscreen and restore on exit.
-    LaunchedEffect(isFullScreen) {
+    val originalRequestedOrientation = remember(activity) {
+        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    // Enforce landscape orientation while in fullscreen and restore the exact
+    // orientation policy the activity had before the player was expanded.
+    LaunchedEffect(isFullScreen, activity, originalRequestedOrientation) {
         activity?.requestedOrientation = if (isFullScreen) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            originalRequestedOrientation
         }
+    }
+    DisposableEffect(activity, originalRequestedOrientation) {
+        onDispose { activity?.requestedOrientation = originalRequestedOrientation }
     }
 
     val exoPlayer = remember(initialUrl) {
@@ -183,22 +186,11 @@ fun VideoPlayer(
                         else -> state.toString()
                     }
                     Log.d("VideoPlayer", "PLAYER_STATE url=$initialUrl state=$stateLabel")
-                    playerState = when (state) {
-                        Player.STATE_IDLE -> if (startRequested) VideoPlayerState.Loading else VideoPlayerState.Initial
-                        Player.STATE_BUFFERING -> VideoPlayerState.Buffering
-                        Player.STATE_READY -> if (isPlaying) VideoPlayerState.Playing else VideoPlayerState.Ready
-                        Player.STATE_ENDED -> VideoPlayerState.Ended
-                        else -> playerState
-                    }
+                    playerState = playbackUiState(playerState, state, startRequested, isPlaying)
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    playerState = when {
-                        isPlaying -> VideoPlayerState.Playing
-                        playerState == VideoPlayerState.Ended -> VideoPlayerState.Ended
-                        startRequested -> VideoPlayerState.Paused
-                        else -> VideoPlayerState.Initial
-                    }
+                    playerState = playingUiState(playerState, isPlaying, startRequested)
                 }
             })
         }
@@ -212,21 +204,33 @@ fun VideoPlayer(
             return@LaunchedEffect
         }
 
-        Log.d("VideoPlayer", "VIDEO_URL_RECEIVED: $initialUrl")
+        Log.d(
+            "VideoPlayer",
+            "VIDEO_URL_RECEIVED title=$title url=$initialUrl mimeType=$resolvedMimeType isHttps=${initialUrl.startsWith("https://", ignoreCase = true)}"
+        )
         try {
-            val mediaItem = MediaItem.fromUri(initialUrl)
-            val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(mediaItem)
+            val mediaItem = MediaItem.Builder()
+                .setUri(initialUrl)
+                .apply {
+                    if (!resolvedMimeType.isNullOrBlank()) {
+                        setMimeType(resolvedMimeType)
+                    }
+                }
+                .build()
             playerState = VideoPlayerState.Loading
-            exoPlayer.setMediaSource(mediaSource)
+            exoPlayer.setMediaItem(mediaItem)
             exoPlayer.prepare()
             if (playbackPosition > 0L) {
                 exoPlayer.seekTo(playbackPosition)
             }
             exoPlayer.playWhenReady = resumeWhenStarted
+            if (resumeWhenStarted) {
+                exoPlayer.play()
+            }
+            Log.d("VideoPlayer", "PLAYER_PREPARE_STARTED title=$title url=$initialUrl mimeType=$resolvedMimeType")
         } catch (e: Exception) {
             playerState = VideoPlayerState.Error("Unable to start video. Tap to retry.")
-            Log.e("VideoPlayer", "Prepare failed url=$initialUrl msg=${e.message}")
+            Log.e("VideoPlayer", "Prepare failed title=$title url=$initialUrl mimeType=$resolvedMimeType msg=${e.message}")
         }
     }
 
@@ -260,38 +264,33 @@ fun VideoPlayer(
         }
     }
 
-    Box(modifier = modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-        PlayerSurface(
-            exoPlayer = exoPlayer,
-            thumbnailUrl = initialThumbnailUrl,
-            title = title,
-            playerState = playerState,
-            keepScreenOn = keepScreenOn,
-            onStartPlayback = {
-                startRequested = true
-                resumeWhenStarted = true
-                playerState = VideoPlayerState.Loading
-            },
-            onRetry = {
-                playbackPosition = 0L
-                startRequested = true
-                resumeWhenStarted = true
-                retryToken++
-            },
-            onReplay = {
-                playbackPosition = 0L
-                exoPlayer.seekTo(0)
-                exoPlayer.playWhenReady = true
-                playerState = VideoPlayerState.Loading
-                retryToken++
-            },
-            onToggleFullscreen = { isFullScreen = true },
-            isFullScreen = false,
-            modifier = Modifier.fillMaxSize()
-        )
+    val startPlayback = {
+        startRequested = true
+        resumeWhenStarted = true
+        playerState = VideoPlayerState.Loading
+        Unit
+    }
+    val retryPlayback = {
+        playbackPosition = 0L
+        startRequested = true
+        resumeWhenStarted = true
+        retryToken++
+        Unit
+    }
+    val replayPlayback = {
+        playbackPosition = 0L
+        exoPlayer.seekTo(0)
+        exoPlayer.playWhenReady = true
+        playerState = VideoPlayerState.Loading
+        retryToken++
+        Unit
     }
 
+    // There must only ever be one PlayerView connected to this ExoPlayer. The
+    // former implementation left the embedded PlayerView mounted underneath the
+    // fullscreen dialog, which could detach the active video surface on exit.
     if (isFullScreen) {
+        BackHandler { isFullScreen = false }
         Dialog(
             onDismissRequest = { isFullScreen = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -303,34 +302,52 @@ fun VideoPlayer(
                     title = title,
                     playerState = playerState,
                     keepScreenOn = keepScreenOn,
-                    onStartPlayback = {
-                        startRequested = true
-                        resumeWhenStarted = true
-                        playerState = VideoPlayerState.Loading
-                    },
-                    onRetry = {
-                        playbackPosition = 0L
-                        startRequested = true
-                        resumeWhenStarted = true
-                        retryToken++
-                    },
-                    onReplay = {
-                        playbackPosition = 0L
-                        exoPlayer.seekTo(0)
-                        exoPlayer.playWhenReady = true
-                        playerState = VideoPlayerState.Loading
-                        retryToken++
-                    },
+                    onStartPlayback = startPlayback,
+                    onRetry = retryPlayback,
+                    onReplay = replayPlayback,
                     onToggleFullscreen = { isFullScreen = false },
                     isFullScreen = true,
                     modifier = Modifier.fillMaxSize()
                 )
             }
         }
+    } else {
+        Box(modifier = modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+            PlayerSurface(
+                exoPlayer = exoPlayer,
+                thumbnailUrl = initialThumbnailUrl,
+                title = title,
+                playerState = playerState,
+                keepScreenOn = keepScreenOn,
+                onStartPlayback = startPlayback,
+                onRetry = retryPlayback,
+                onReplay = replayPlayback,
+                onToggleFullscreen = { isFullScreen = true },
+                isFullScreen = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun resolveMimeType(url: String?, mimeType: String?): String? {
+    val explicitMimeType = mimeType?.trim()?.takeIf { it.isNotBlank() }
+    if (explicitMimeType != null) return explicitMimeType
+
+    val normalizedUrl = url?.substringBefore('?')?.lowercase().orEmpty()
+    return when {
+        normalizedUrl.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+        normalizedUrl.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
+        normalizedUrl.endsWith(".mp4") -> MimeTypes.VIDEO_MP4
+        normalizedUrl.endsWith(".webm") -> MimeTypes.VIDEO_WEBM
+        normalizedUrl.endsWith(".mkv") -> MimeTypes.VIDEO_MATROSKA
+        else -> null
     }
 }
 
 @Composable
+@androidx.annotation.OptIn(UnstableApi::class)
 private fun PlayerSurface(
     exoPlayer: ExoPlayer,
     thumbnailUrl: String?,
@@ -346,7 +363,15 @@ private fun PlayerSurface(
 ) {
     val playerViewRef = remember { mutableStateOf<PlayerView?>(null) }
     var seekIndicator by remember { mutableStateOf<SeekIndicatorDir?>(null) }
-    var controlsVisible by remember { mutableStateOf(true) }
+    // Do not assume that a newly-created fullscreen controller is visible. The
+    // PlayerView owns that decision, so seed Compose from PlayerView's current
+    // state and retain its callback for every subsequent show/hide transition.
+    var arePlayerControlsVisible by remember { mutableStateOf(false) }
+    val controllerVisibilityListener = remember {
+        PlayerView.ControllerVisibilityListener { visibility ->
+            arePlayerControlsVisible = visibility == View.VISIBLE
+        }
+    }
 
     Box(modifier = modifier.background(Color.Black)) {
         AndroidView(
@@ -355,12 +380,17 @@ private fun PlayerSurface(
                 PlayerView(ctx).apply {
                     useController = true
                     controllerShowTimeoutMs = 2500
+                    setControllerVisibilityListener(controllerVisibilityListener)
                     this.keepScreenOn = keepScreenOn
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     player = exoPlayer
+                    // Media3 does not necessarily dispatch a callback for the
+                    // controller's initial state. Read it immediately so the
+                    // exit action is correct on the first fullscreen entry.
+                    arePlayerControlsVisible = isControllerFullyVisible
                 }.also { playerViewRef.value = it }
             },
             update = { view ->
@@ -369,6 +399,22 @@ private fun PlayerSurface(
                 view.keepScreenOn = keepScreenOn
             }
         )
+
+        // Ensure a surface is detached only when this exact view leaves the
+        // composition. This provides a deterministic handoff to the next
+        // PlayerView without releasing or recreating the shared ExoPlayer.
+        playerViewRef.value?.let { playerView ->
+            DisposableEffect(playerView, exoPlayer) {
+                onDispose {
+                    // Drop the Compose-capturing listener before the view can
+                    // be retained during the embedded/fullscreen handoff.
+                    playerView.setControllerVisibilityListener(
+                        null as PlayerView.ControllerVisibilityListener?
+                    )
+                    if (playerView.player === exoPlayer) playerView.player = null
+                }
+            }
+        }
 
         val showThumbnailOverlay = !thumbnailUrl.isNullOrBlank() && playerState in setOf(
             VideoPlayerState.Initial,
@@ -385,50 +431,6 @@ private fun PlayerSurface(
                     .fillMaxSize()
                     .clickable(onClick = onStartPlayback)
             )
-        }
-
-        // Gesture overlay: tap toggles controller, double-tap seeks ±10s.
-        // Only active in interactive states to avoid interfering with state-overlay taps.
-        val isInteractive = playerState == VideoPlayerState.Playing ||
-                playerState == VideoPlayerState.Paused ||
-                playerState == VideoPlayerState.Ready
-        if (isInteractive) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(exoPlayer) {
-                        detectTapGestures(
-                            onTap = {
-                                controlsVisible = true
-                                playerViewRef.value?.let { pv ->
-                                    if (pv.isControllerFullyVisible) pv.hideController()
-                                    else pv.showController()
-                                }
-                            },
-                            onDoubleTap = { offset ->
-                                controlsVisible = true
-                                val isForward = offset.x > size.width / 2f
-                                val seekDeltaMs = 10_000L
-                                val duration = exoPlayer.duration.coerceAtLeast(0L)
-                                val newPos = if (isForward) {
-                                    minOf(exoPlayer.currentPosition + seekDeltaMs, duration)
-                                } else {
-                                    maxOf(exoPlayer.currentPosition - seekDeltaMs, 0L)
-                                }
-                                exoPlayer.seekTo(newPos)
-                                seekIndicator = if (isForward) SeekIndicatorDir.FORWARD else SeekIndicatorDir.BACKWARD
-                            }
-                        )
-                    }
-            )
-        }
-
-        val showChrome = controlsVisible || !isInteractive
-        LaunchedEffect(showChrome, isInteractive) {
-            if (!isInteractive || !controlsVisible) return@LaunchedEffect
-            delay(2500)
-            controlsVisible = false
-            playerViewRef.value?.hideController()
         }
 
         // Brief seek indicator toast overlay.
@@ -453,10 +455,24 @@ private fun PlayerSurface(
             }
         }
 
-        if (showChrome) {
+        // The fullscreen exit action deliberately uses Media3's controller
+        // visibility callback. It therefore follows the same tap/timeout rules
+        // as play, seek, and the other native player controls.
+        if (!isFullScreen || arePlayerControlsVisible) {
             IconButton(
                 onClick = onToggleFullscreen,
-                modifier = Modifier.align(Alignment.TopEnd)
+                modifier = if (isFullScreen) {
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        // Keep the action clear of both the seek bar and system
+                        // navigation, with a YouTube-like right-side offset.
+                        .padding(end = 48.dp, bottom = 88.dp)
+                        .size(52.dp)
+                        .background(Color.Black.copy(alpha = 0.62f), CircleShape)
+                } else {
+                    Modifier.align(Alignment.TopEnd)
+                }
             ) {
                 Icon(
                     imageVector = if (isFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,

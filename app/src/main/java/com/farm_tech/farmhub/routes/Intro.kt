@@ -3,6 +3,8 @@ package com.farm_tech.farmhub.routes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -50,6 +52,7 @@ fun IntroScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = sidePadding, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -78,7 +81,7 @@ fun IntroScreen(
             IntroFeatureCard(
                 logoRes = R.drawable.farmhelp_logo_horizontal,
                 logoContentDescription = "FarmHelp",
-                message = "Do you have farming questions to ask?\nClick here to talk to an expert!",
+                message = "Ask a farming question\nGet guidance from a specialist",
                 accentColor = MaterialTheme.colorScheme.primary,
                 compact = isCompactHeight,
                 onClick = onFarmHelpClick
@@ -89,7 +92,7 @@ fun IntroScreen(
             IntroFeatureCard(
                 logoRes = R.drawable.farmers_videos_logo_final_2,
                 logoContentDescription = "FarmVideos",
-                message = "Do you want to learn more about farming?\nClick here to watch farming videos for free!",
+                message = "Learn something new\nWatch practical farming videos",
                 accentColor = MaterialTheme.colorScheme.tertiary,
                 compact = isCompactHeight,
                 onClick = onVideosClick

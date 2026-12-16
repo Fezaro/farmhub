@@ -6,6 +6,7 @@ import com.farm_tech.farmhub.models.login.LoginRequest
 import com.farm_tech.farmhub.models.login.LoginResponse
 import com.farm_tech.farmhub.models.message.SendMessageResponse
 import com.farm_tech.farmhub.models.media.MediaFeedResponse
+import com.farm_tech.farmhub.models.media.MediaCategoriesResponse
 import com.farm_tech.farmhub.models.posts.CreatePostResponse
 import com.farm_tech.farmhub.models.posts.GetAllPostsResponse
 import com.farm_tech.farmhub.models.posts.PostDetailResponse
@@ -17,6 +18,7 @@ import com.farm_tech.farmhub.models.messaging.MessagesResponse
 import com.farm_tech.farmhub.models.messaging.ThreadListResponse
 import com.farm_tech.farmhub.models.weather.WeatherForecastResponse
 import okhttp3.MultipartBody
+import okhttp3.ResponseBody
 import okhttp3.RequestBody
 import retrofit2.Call
 import retrofit2.http.Body
@@ -51,8 +53,10 @@ interface UserService {
     @Multipart
     @POST("messaging")
     fun sendMessageWithAttachment(
-        @Part("text") text: RequestBody,
-        @Part("phone") phone: RequestBody,
+        @Part("text") text: RequestBody?,
+        @Part("recipientId") recipientId: RequestBody?,
+        @Part("conversationId") conversationId: RequestBody,
+        @Part("phone") phone: RequestBody?,
         @Part attachment: MultipartBody.Part?
     ): Call<SendMessageResponse>
 
@@ -64,19 +68,32 @@ interface UserService {
     fun getPost(@Path("id") id: String): Call<PostDetailResponse>
 
     @GET("messaging")
-    fun getThreads(): Call<ThreadListResponse>
+    fun getThreads(@Query("page") page: Int = 1, @Query("size") size: Int = 100): Call<ThreadListResponse>
 
-    @GET("messaging/{recipientId}")
-    fun getMessages(@Path("recipientId") id: String): Call<MessagesResponse>
+    @POST("messaging/bootstrap")
+    fun bootstrapConversation(): Call<com.farm_tech.farmhub.models.messaging.MessagingBootstrapResponse>
+
+    @GET("messaging/messages")
+    fun getMessages(
+        @Query("conversationId") conversationId: String,
+        @Query("page") page: Int = 1,
+        @Query("size") size: Int = 100
+    ): Call<MessagesResponse>
 
     @GET("data/counties")
     fun getCounties(@Query("county") county: String? = null): Call<CountiesResponse>
 
     @GET("media")
-    fun getMediaFeed(
-        @Query("page") page: Int? = null,
-        @Query("limit") limit: Int? = null
-    ): Call<MediaFeedResponse>
+    fun getMediaFeed(): Call<MediaFeedResponse>
+
+    @GET("media")
+    fun getMediaFeedRaw(
+        @Query("page") page: Int,
+        @Query("size") size: Int
+    ): Call<ResponseBody>
+
+    @GET("categories")
+    fun getMediaCategories(): Call<MediaCategoriesResponse>
 
     @GET("weather")
     fun getWeatherForecast(

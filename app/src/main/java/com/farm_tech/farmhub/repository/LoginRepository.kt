@@ -5,12 +5,17 @@ import com.farm_tech.farmhub.auth.SecureTokenManager
 import com.farm_tech.farmhub.models.login.LoginRequest
 import com.farm_tech.farmhub.models.login.LoginResponse
 import com.farm_tech.farmhub.session.UserSession
+import android.util.Log
 import org.json.JSONObject
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
 
 class LoginRepository {
+    companion object {
+        private const val TAG = "LoginRepository"
+    }
+
     fun login(
         phone: String,
         password: String,
@@ -25,6 +30,8 @@ class LoginRepository {
                         call: Call<LoginResponse>,
                         response: Response<LoginResponse>
                     ) {
+                        val requestId = response.headers()["x-request-id"]
+                            ?: call.request().header("X-Request-ID")
                         try {
                             if (response.isSuccessful && response.body() != null) {
                                 val loginResponse = response.body()!!
@@ -32,7 +39,7 @@ class LoginRepository {
                                 val user = loginResponse.userDetails
 
                                 if (token.isBlank() || user?.id.isNullOrBlank() || user?.phone.isNullOrBlank()) {
-                                    onError("Login succeeded but response data was incomplete. Please try again.")
+                                    onError(withReference("Login succeeded but response data was incomplete. Please try again.", requestId))
                                     return
                                 }
 
@@ -49,19 +56,28 @@ class LoginRepository {
                                 UserSession.setSessionFromLoginResponse(loginResponse)
                                 onResult(loginResponse)
                             } else {
-                                onError(parseErrorMessage(response) ?: "Invalid credentials or server error.")
+                                val message = parseErrorMessage(response)
+                                    ?: if (response.code() >= 500) {
+                                        "Sign-in is temporarily unavailable. Please try again."
+                                    } else {
+                                        "Invalid credentials or server error."
+                                    }
+                                onError(if (response.code() >= 500) withReference(message, requestId) else message)
                             }
                         } catch (e: Exception) {
-                            onError("Unexpected error: ${e.localizedMessage ?: "Something went wrong."}")
+                            Log.e(TAG, "Unexpected login response handling error", e)
+                            onError(withReference("Unable to sign in right now. Please try again.", requestId))
                         }
                     }
 
                     override fun onFailure(call: Call<LoginResponse>, t: Throwable) {
-                        onError("Network error: ${t.localizedMessage ?: "Please check your connection and try again."}")
+                        Log.e(TAG, "Login request failed", t)
+                        onError(withReference("Check your internet connection and try again.", call.request().header("X-Request-ID")))
                     }
                 })
         } catch (e: Exception) {
-            onError("Unexpected error: ${e.localizedMessage ?: "Something went wrong."}")
+            Log.e(TAG, "Login request setup failed", e)
+            onError("Unable to sign in right now. Please try again.")
         }
     }
 
@@ -79,5 +95,9 @@ class LoginRepository {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun withReference(message: String, requestId: String?): String {
+        return requestId?.takeIf { it.isNotBlank() }?.let { "$message\nReference: $it" } ?: message
     }
 }

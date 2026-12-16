@@ -5,6 +5,9 @@ import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.farm_tech.farmhub.ui.components.ChatImageViewer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +22,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -62,6 +68,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.farm_tech.farmhub.models.media.MediaUrlNormalizer
 import com.farm_tech.farmhub.repository.MessageRepository
 import com.farm_tech.farmhub.session.UserSession
@@ -93,7 +107,14 @@ fun ChatScreen(
     onNavigateBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val viewModel = remember { MessageViewModel(MessageRepository(context)) }
+    val viewModel: MessageViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                @Suppress("UNCHECKED_CAST")
+                return MessageViewModel(MessageRepository(context.applicationContext)) as T
+            }
+        }
+    )
     val optimisticMessages = remember { mutableStateListOf<Message>() }
     val messageListState = rememberLazyListState()
 
@@ -104,12 +125,23 @@ fun ChatScreen(
 
     var inputText by remember { mutableStateOf("") }
     var pendingAttachment by remember { mutableStateOf<Uri?>(null) }
-    var pendingAttachmentDescription by remember { mutableStateOf("") }
-
-    val threadPreviews = remember(threadsState) { viewModel.threadPreviews() }
-    val selectedHeader = remember(selectedThreadId, threadsState) { viewModel.selectedHeader() }
+    var viewedImage by rememberSaveable { mutableStateOf<String?>(null) }
+    var showThreads by rememberSaveable { mutableStateOf(false) }
+    viewedImage?.let { ChatImageViewer(it, onClose = { viewedImage = null }) }
+    val canSend = threadsState is ThreadsUiState.Success && selectedThreadId != null
 
     LaunchedEffect(Unit) { viewModel.loadThreads() }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, selectedThreadId) {
+        if (selectedThreadId == null) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                viewModel.refreshSelectedConversation(force = true, quiet = true)
+                delay(5_000)
+            }
+        }
+    }
 
     LaunchedEffect(selectedThreadId) { optimisticMessages.clear() }
 
@@ -120,9 +152,9 @@ fun ChatScreen(
     LaunchedEffect(sendState) {
         when (sendState) {
             is SendMessageUiState.Success -> {
+                optimisticMessages.clear()
                 viewModel.resetState()
                 pendingAttachment = null
-                pendingAttachmentDescription = ""
             }
             is SendMessageUiState.Error -> {
                 if (optimisticMessages.isNotEmpty()) {
@@ -131,7 +163,6 @@ fun ChatScreen(
                         optimisticMessages[optimisticMessages.lastIndex] = last.copy(deliveryStatus = "Failed")
                     }
                 }
-                viewModel.resetState()
             }
             else -> Unit
         }
@@ -143,10 +174,16 @@ fun ChatScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         TopAppBar(
-            title = { Text("Inbox", fontWeight = FontWeight.Bold, fontSize = 20.sp) },
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            title = { Text("My chat", fontWeight = FontWeight.Bold, fontSize = 20.sp) },
             navigationIcon = {
                 IconButton(onClick = onNavigateBack) {
                     Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            },
+            actions = {
+                IconButton(onClick = { showThreads = !showThreads }) {
+                    Icon(Icons.Default.Forum, contentDescription = "Conversations")
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -156,15 +193,15 @@ fun ChatScreen(
             )
         )
 
-        ThreadsSelector(
-            threadsState = threadsState,
-            threads = threadPreviews,
-            selectedId = selectedThreadId,
-            onSelect = viewModel::selectThread,
-            onRetry = { viewModel.loadThreads(force = true) }
-        )
-
-        ChatHeaderCard(header = selectedHeader)
+        if (showThreads) {
+            ThreadsSelector(
+                threadsState = threadsState,
+                threads = viewModel.threadPreviews(),
+                selectedId = selectedThreadId,
+                onSelect = { viewModel.selectThread(it); showThreads = false },
+                onRetry = { viewModel.loadThreads(force = true) }
+            )
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (conversationState) {
@@ -186,7 +223,7 @@ fun ChatScreen(
                     val serverMessages = (conversationState as ConversationUiState.Success).messages
                     val combined = optimisticMessages + serverMessages.map { msg ->
                         val isMine = msg.isFromCurrentUser()
-                        val senderName = if (isMine) "You" else selectedHeader?.name ?: "Extension Officer"
+                        val senderName = if (isMine) "You" else "FarmHub"
                         val mediaUri = msg.derivedImage()?.let(MediaUrlNormalizer::normalize)?.let(Uri::parse)
                         Message(
                             sender = senderName,
@@ -209,20 +246,20 @@ fun ChatScreen(
                         reverseLayout = true
                     ) {
                         items(combined.reversed()) { message ->
-                            ChatBubble(message = message)
+                            ChatBubble(message = message, onOpenImage = { viewedImage = it.toString() })
                         }
                     }
                 }
                 ConversationUiState.Empty -> {
                     Text(
-                        "No messages in this conversation yet.",
+                        "Start a conversation. A specialist will reply when available.",
                         modifier = Modifier.align(Alignment.Center),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 ConversationUiState.Idle -> {
                     Text(
-                        "Select a conversation to view messages.",
+                        "Start a conversation and a specialist will reply when available.",
                         modifier = Modifier.align(Alignment.Center),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -233,37 +270,36 @@ fun ChatScreen(
         if (pendingAttachment != null) {
             AttachmentPreview(
                 pendingAttachment = pendingAttachment,
-                description = pendingAttachmentDescription,
-                onDescriptionChange = { pendingAttachmentDescription = it },
                 onRemove = {
                     pendingAttachment = null
-                    pendingAttachmentDescription = ""
                 }
             )
         }
 
         MessageInputBar(
             isSending = sendState is SendMessageUiState.Loading,
+            enabled = canSend,
             inputText = inputText,
+            hasAttachment = pendingAttachment != null,
             onInputChange = { inputText = it },
             onAttach = { galleryLauncher.launch("image/*") },
             onSend = onSendBlock@{
                 if (sendState is SendMessageUiState.Loading) return@onSendBlock
                 Log.d("ChatScreen", "onSend clicked textLen=${inputText.length} attachment=${pendingAttachment != null} selectedThread=$selectedThreadId userPhone=${UserSession.phone}")
                 if (pendingAttachment != null) {
-                    if (pendingAttachmentDescription.isBlank()) return@onSendBlock
+                    val caption = inputText.trim()
                     optimisticMessages.add(
                         Message(
                             sender = "You",
-                            content = MessageContent.MediaMessage(pendingAttachment!!, pendingAttachmentDescription),
+                            content = MessageContent.MediaMessage(pendingAttachment!!, caption.ifBlank { null }),
                             timestamp = "Now",
                             deliveryStatus = "Sending…",
                             attachmentLabel = "Attachment"
                         )
                     )
-                    viewModel.sendMessage(pendingAttachmentDescription, pendingAttachment)
+                    viewModel.sendMessage(caption, pendingAttachment)
                     pendingAttachment = null
-                    pendingAttachmentDescription = ""
+                    inputText = ""
                 } else if (inputText.isNotBlank()) {
                     optimisticMessages.add(
                         Message(
@@ -329,7 +365,10 @@ private fun ThreadsSelector(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(threads, key = { it.threadId }) { thread ->
+                itemsIndexed(
+                    items = threads,
+                    key = { index, thread -> "${thread.threadId}_$index" }
+                ) { _, thread ->
                     ConversationPreviewRow(
                         thread = thread,
                         isSelected = selectedId == thread.threadId,
@@ -499,8 +538,6 @@ private fun AvatarWithOnlineDot(
 @Composable
 private fun AttachmentPreview(
     pendingAttachment: Uri?,
-    description: String,
-    onDescriptionChange: (String) -> Unit,
     onRemove: () -> Unit
 ) {
     if (pendingAttachment == null) return
@@ -520,20 +557,14 @@ private fun AttachmentPreview(
             contentScale = ContentScale.Crop
         )
         Spacer(modifier = Modifier.width(10.dp))
-        TextField(
-            value = description,
-            onValueChange = onDescriptionChange,
-            placeholder = { Text("Describe your attachment...") },
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(10.dp),
-            maxLines = 3,
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Photo attached", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Add an optional caption below, then tap Send.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        )
+        }
         IconButton(onClick = onRemove) {
             Icon(Icons.Default.AttachFile, contentDescription = "Remove Attachment")
         }
@@ -543,7 +574,9 @@ private fun AttachmentPreview(
 @Composable
 private fun MessageInputBar(
     isSending: Boolean,
+    enabled: Boolean,
     inputText: String,
+    hasAttachment: Boolean,
     onInputChange: (String) -> Unit,
     onAttach: () -> Unit,
     onSend: () -> Unit
@@ -555,12 +588,15 @@ private fun MessageInputBar(
             .padding(start = 8.dp, end = 8.dp, bottom = 10.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onAttach) { Icon(imageVector = Icons.Default.AttachFile, contentDescription = "Attach") }
+        IconButton(enabled = enabled && !isSending, onClick = onAttach) {
+            Icon(imageVector = Icons.Default.AttachFile, contentDescription = "Attach")
+        }
         TextField(
             value = inputText,
             onValueChange = onInputChange,
+            enabled = enabled,
             modifier = Modifier.weight(1f),
-            placeholder = { Text("Type a message...") },
+            placeholder = { Text(if (hasAttachment) "Add a caption (optional)" else "Type a message...") },
             shape = RoundedCornerShape(12.dp),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -570,27 +606,19 @@ private fun MessageInputBar(
             ),
             maxLines = 4
         )
-        IconButton(enabled = !isSending, onClick = onSend) {
+        IconButton(enabled = enabled && !isSending, onClick = onSend) {
             Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
         }
     }
 }
 
 @Composable
-private fun ChatBubble(message: Message) {
+internal fun ChatBubble(message: Message, onOpenImage: (Uri) -> Unit) {
     val isUser = message.sender == "You"
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
-        if (!isUser) {
-            Text(
-                text = message.sender,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
-        }
         Box(
             modifier = Modifier
                 .fillMaxWidth(0.82f)
@@ -614,6 +642,7 @@ private fun ChatBubble(message: Message) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(180.dp)
+                                .clickable(onClickLabel = "Open full image") { onOpenImage(content.uri) }
                                 .background(MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(12.dp)),
                             contentScale = ContentScale.Crop
                         )
