@@ -16,6 +16,7 @@ import com.farm_tech.farmhub.util.FriendlyDateTimeFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 sealed class SendMessageUiState {
     data object Idle : SendMessageUiState()
@@ -90,6 +91,7 @@ class MessageViewModel(
     val selectedThreadId: StateFlow<String?> = _selectedThreadId
 
     private var lastFailedSend: PendingSend? = null
+    private var conversationLoadJob: Job? = null
 
     fun loadThreads(force: Boolean = false) {
         if (_threadsState.value is ThreadsUiState.Loading) return
@@ -178,10 +180,16 @@ class MessageViewModel(
         }
     }
 
-    private fun loadConversation(recipientId: String, force: Boolean = false) {
-        _conversationState.value = ConversationUiState.Loading
-        viewModelScope.launch {
-            when (val result = messageRepository.getMessages(recipientId, force)) {
+    private fun loadConversation(recipientId: String, force: Boolean = false, quiet: Boolean = false) {
+        if (quiet && conversationLoadJob?.isActive == true) return
+        conversationLoadJob?.cancel()
+        val hasContent = _conversationState.value is ConversationUiState.Success ||
+            _conversationState.value is ConversationUiState.Empty
+        if (!quiet || !hasContent) _conversationState.value = ConversationUiState.Loading
+        conversationLoadJob = viewModelScope.launch {
+            val result = messageRepository.getMessages(recipientId, force)
+            if (_selectedThreadId.value != recipientId) return@launch
+            when (result) {
                 is NetworkResult.Success -> {
                     val messages = result.data.messages.orEmpty()
                     _conversationState.value =
@@ -189,6 +197,7 @@ class MessageViewModel(
                 }
                 is NetworkResult.Empty -> _conversationState.value = ConversationUiState.Empty
                 is NetworkResult.Error -> {
+                    if (quiet && hasContent) return@launch
                     // A missing message collection is the normal empty state
                     // for a newly created support chat, not a broken chat UI.
                     _conversationState.value = if (result.exception is ApiException.NotFound) {
@@ -202,9 +211,9 @@ class MessageViewModel(
         }
     }
 
-    fun refreshSelectedConversation(force: Boolean = false) {
+    fun refreshSelectedConversation(force: Boolean = false, quiet: Boolean = false) {
         val selected = _selectedThreadId.value ?: return
-        loadConversation(selected, force)
+        loadConversation(selected, force, quiet)
     }
 
     private fun findThread(threadId: String?): ThreadResponse? {

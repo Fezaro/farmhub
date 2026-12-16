@@ -5,7 +5,8 @@ import com.google.gson.annotations.SerializedName
 data class ThreadListResponse(
     val status: String? = null,
     val threads: List<ThreadResponse>? = null,
-    val conversations: List<ConversationResponse>? = null
+    val conversations: List<ConversationResponse>? = null,
+    val pagination: HistoryPagination? = null
 )
 
 /** The current messaging API is conversation-first; [threads] remains a legacy fallback. */

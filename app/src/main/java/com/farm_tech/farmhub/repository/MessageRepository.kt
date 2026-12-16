@@ -11,6 +11,7 @@ import com.farm_tech.farmhub.models.messaging.ConversationResponse
 import com.farm_tech.farmhub.models.messaging.ThreadResponse
 import com.farm_tech.farmhub.models.messaging.ThreadListResponse
 import com.farm_tech.farmhub.models.messaging.UserProfileCache
+import com.farm_tech.farmhub.models.messaging.HistoryPage
 import com.farm_tech.farmhub.network.NetworkResult
 import com.farm_tech.farmhub.network.safeApiCall
 import com.farm_tech.farmhub.session.UserSession
@@ -125,11 +126,24 @@ class MessageRepository(private val context: Context) {
         if (!force && cached != null && System.currentTimeMillis() - cachedThreadsAtMs < 30_000L) {
             return@withContext NetworkResult.Success(cached)
         }
-        when (val result = safeApiCall { ApiClient.userService.getThreads().execute() }) {
+        val history = collectHistoryPages<ThreadResponse>(keyOf = { it.conversationLookupId() }) { page, size ->
+            when (val response = safeApiCall { ApiClient.userService.getThreads(page, size).execute() }) {
+                is NetworkResult.Success -> NetworkResult.Success(HistoryPage(
+                    response.data.conversations?.takeIf { it.isNotEmpty() }
+                        ?.map { it.toThreadResponse(UserSession.userId) } ?: response.data.threads.orEmpty(),
+                    response.data.pagination
+                ))
+                is NetworkResult.Error -> response
+                NetworkResult.Empty -> NetworkResult.Empty
+                NetworkResult.Loading -> NetworkResult.Loading
+            }
+        }
+        when (val result = history) {
             is NetworkResult.Success -> {
-                cachedThreads = result.data
+                val complete = ThreadListResponse(status = "success", threads = result.data)
+                cachedThreads = complete
                 cachedThreadsAtMs = System.currentTimeMillis()
-                result
+                NetworkResult.Success(complete)
             }
             is NetworkResult.Error -> {
                 if (cached != null) {
@@ -139,7 +153,8 @@ class MessageRepository(private val context: Context) {
                     result
                 }
             }
-            else -> result
+            NetworkResult.Empty -> NetworkResult.Empty
+            NetworkResult.Loading -> NetworkResult.Loading
         }
     }
 
@@ -148,10 +163,19 @@ class MessageRepository(private val context: Context) {
         if (!force && cached != null && System.currentTimeMillis() - cached.cachedAtMs < 30_000L) {
             return@withContext NetworkResult.Success(cached.response)
         }
-        when (val result = safeApiCall { ApiClient.userService.getMessages(conversationId).execute() }) {
+        val history = collectHistoryPages<com.farm_tech.farmhub.models.messaging.MessageItemResponse>(keyOf = { it.id }) { page, size ->
+            when (val response = safeApiCall { ApiClient.userService.getMessages(conversationId, page, size).execute() }) {
+                is NetworkResult.Success -> NetworkResult.Success(HistoryPage(response.data.messages.orEmpty(), response.data.pagination))
+                is NetworkResult.Error -> response
+                NetworkResult.Empty -> NetworkResult.Empty
+                NetworkResult.Loading -> NetworkResult.Loading
+            }
+        }
+        when (val result = history) {
             is NetworkResult.Success -> {
-                conversationCache[conversationId] = CachedConversation(result.data, System.currentTimeMillis())
-                result
+                val complete = MessagesResponse(status = "success", messages = result.data)
+                conversationCache[conversationId] = CachedConversation(complete, System.currentTimeMillis())
+                NetworkResult.Success(complete)
             }
             is NetworkResult.Error -> {
                 if (cached != null) {
@@ -161,7 +185,8 @@ class MessageRepository(private val context: Context) {
                     result
                 }
             }
-            else -> result
+            NetworkResult.Empty -> NetworkResult.Empty
+            NetworkResult.Loading -> NetworkResult.Loading
         }
     }
 

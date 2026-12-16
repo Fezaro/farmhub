@@ -3,6 +3,15 @@ package com.farm_tech.farmhub.features
 import android.annotation.SuppressLint
 import android.util.Log
 import androidx.compose.foundation.layout.padding
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
@@ -312,9 +321,23 @@ private fun AppScaffold(
     content: @Composable () -> Unit
 ) {
     val protectedRoutes = remember { setOf(AppRoutes.HELP, AppRoutes.VIDEOS, AppRoutes.CHAT, AppRoutes.VIDEO_DETAIL) }
+    var navigationVisible by remember(currentRoute) { mutableStateOf(true) }
+    val scrollConnection = remember(currentRoute) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y < -2f) navigationVisible = false
+                    if (available.y > 2f) navigationVisible = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollConnection),
         topBar = {
+            if (currentRoute != AppRoutes.CHAT) {
             AppHeader(
                 title = "FarmHub",
                 onChatClick = {
@@ -322,8 +345,14 @@ private fun AppScaffold(
                     else navController.navigateSingleTopTo(AppRoutes.AUTH)
                 }
             )
+            }
         },
         bottomBar = {
+            AnimatedVisibility(
+                visible = currentRoute != AppRoutes.CHAT && navigationVisible,
+                enter = expandVertically() + slideInVertically { it },
+                exit = shrinkVertically() + slideOutVertically { it }
+            ) {
             BottomNavBar(
                 currentRoute = currentRoute,
                 onTabSelected = { route ->
@@ -335,6 +364,7 @@ private fun AppScaffold(
                     navController.navigateToTopLevel(route)
                 }
             )
+            }
         }
     ) { innerPadding ->
         Surface(modifier = Modifier.padding(innerPadding)) {

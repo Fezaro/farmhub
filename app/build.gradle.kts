@@ -22,8 +22,8 @@ android {
         minSdk = 25
         targetSdk = 36
         // Each Play upload must use a strictly higher version code.
-        versionCode = 13
-        versionName = "1.0.12"
+        versionCode = 14
+        versionName = "1.0.13"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -66,7 +66,13 @@ android {
                 applicationIdSuffix = ".staging"
                 versionNameSuffix = "-staging"
                 matchingFallbacks += listOf("release")
-                buildConfigField("String", "API_BASE_URL", "\"https://10.0.2.2:18443/\"")
+                // USB-connected phones reach the same isolated HTTPS API using
+                // adb reverse and -PstagingApiUrl=https://127.0.0.1:18443/.
+                val stagingApiUrl = providers.gradleProperty("stagingApiUrl")
+                    .orElse("https://10.0.2.2:18443/").get()
+                require(stagingApiUrl in setOf("https://10.0.2.2:18443/", "https://127.0.0.1:18443/"))
+                isMinifyEnabled = providers.gradleProperty("stagingMinify").orNull != "false"
+                buildConfigField("String", "API_BASE_URL", "\"$stagingApiUrl\"")
             }
         }
     }

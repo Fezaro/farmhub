@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -69,6 +71,11 @@ import coil.compose.rememberAsyncImagePainter
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.farm_tech.farmhub.models.media.MediaUrlNormalizer
 import com.farm_tech.farmhub.repository.MessageRepository
 import com.farm_tech.farmhub.session.UserSession
@@ -119,10 +126,22 @@ fun ChatScreen(
     var inputText by remember { mutableStateOf("") }
     var pendingAttachment by remember { mutableStateOf<Uri?>(null) }
     var viewedImage by rememberSaveable { mutableStateOf<String?>(null) }
+    var showThreads by rememberSaveable { mutableStateOf(false) }
     viewedImage?.let { ChatImageViewer(it, onClose = { viewedImage = null }) }
     val canSend = threadsState is ThreadsUiState.Success && selectedThreadId != null
 
     LaunchedEffect(Unit) { viewModel.loadThreads() }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, selectedThreadId) {
+        if (selectedThreadId == null) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                viewModel.refreshSelectedConversation(force = true, quiet = true)
+                delay(5_000)
+            }
+        }
+    }
 
     LaunchedEffect(selectedThreadId) { optimisticMessages.clear() }
 
@@ -133,6 +152,7 @@ fun ChatScreen(
     LaunchedEffect(sendState) {
         when (sendState) {
             is SendMessageUiState.Success -> {
+                optimisticMessages.clear()
                 viewModel.resetState()
                 pendingAttachment = null
             }
@@ -143,7 +163,6 @@ fun ChatScreen(
                         optimisticMessages[optimisticMessages.lastIndex] = last.copy(deliveryStatus = "Failed")
                     }
                 }
-                viewModel.resetState()
             }
             else -> Unit
         }
@@ -155,10 +174,16 @@ fun ChatScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         TopAppBar(
+            windowInsets = WindowInsets(0, 0, 0, 0),
             title = { Text("My chat", fontWeight = FontWeight.Bold, fontSize = 20.sp) },
             navigationIcon = {
                 IconButton(onClick = onNavigateBack) {
                     Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            },
+            actions = {
+                IconButton(onClick = { showThreads = !showThreads }) {
+                    Icon(Icons.Default.Forum, contentDescription = "Conversations")
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -167,6 +192,16 @@ fun ChatScreen(
                 navigationIconContentColor = MaterialTheme.colorScheme.onPrimary
             )
         )
+
+        if (showThreads) {
+            ThreadsSelector(
+                threadsState = threadsState,
+                threads = viewModel.threadPreviews(),
+                selectedId = selectedThreadId,
+                onSelect = { viewModel.selectThread(it); showThreads = false },
+                onRetry = { viewModel.loadThreads(force = true) }
+            )
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (conversationState) {

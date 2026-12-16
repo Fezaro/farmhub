@@ -1,4 +1,24 @@
-# FarmHub 1.0.11 (12) — app rollout handoff
+# FarmHub 1.0.13 (14) — current production candidate
+
+Prepared on 16 December 2026. All 52 JVM tests pass. Signed production APK/AAB,
+R8 mapping, checksums and verification JSON are in
+`artifacts/rollout/release-1.0.13-14/`. Both artifact signatures match the existing
+certificate; the API endpoint is production and staging resources are absent.
+
+Messaging now collects all history pages before updating its cache. The local
+phone/dashboard exchange previously passed text/photo replies and older-history
+checks. The final production APK has not been installed over the production app.
+
+Deploy the backend and dashboard changes first, verify the live photo/reply flow,
+then use `FarmHub-1.0.13-14.aab` for the normal Play upload. Confirm version code
+14 is unused in Play Console. No deployment, upload or submission was performed
+in this preparation run. Full cross-repository results are in
+`../farmhub-api/docs/PRODUCTION_READINESS_2026-12-16.md`.
+
+## Historical handoff — 1.0.11 (12)
+
+The remainder describes the earlier September release and does not establish
+the current Play Console or production deployment state.
 
 > Use the replacement files in `release-1.0.11-12-final`, which include the
 > full-catalogue search fix. Signed artifact checks and all 39 unit tests pass.

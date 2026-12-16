@@ -1,8 +1,8 @@
 param(
     [string]$SdkRoot = (Join-Path $env:LOCALAPPDATA 'Android/Sdk'),
     [string]$BuildToolsVersion = '36.1.0',
-    [string]$ExpectedVersionName = '1.0.12',
-    [int]$ExpectedVersionCode = 13
+    [string]$ExpectedVersionName = '1.0.13',
+    [int]$ExpectedVersionCode = 14
 )
 $ErrorActionPreference = 'Stop'
 $rolloutRoot = Split-Path $PSScriptRoot -Parent
@@ -22,6 +22,14 @@ $rolloutSigner = $rolloutSignature | Where-Object { $_ -like 'Signer #1 certific
 # Public signing identity verified against the published-baseline source rebuild.
 if ($rolloutSigner -notlike '*0ad4c08faf14d9a59d3cef657ac5f5fd137db46316529eb5ef47dd13789933ae') {
     throw 'APK signing identity differs from the validated baseline'
+}
+$rolloutBundleVerification = & jarsigner -verify $rolloutBundle 2>&1
+if ($LASTEXITCODE -ne 0 -or ($rolloutBundleVerification -join "`n") -notmatch 'jar verified\.') {
+    throw 'AAB signature verification failed'
+}
+$rolloutBundleCertificate = & keytool -printcert -jarfile $rolloutBundle 2>&1
+if ($LASTEXITCODE -ne 0 -or ($rolloutBundleCertificate -join "`n") -notmatch '0A:D4:C0:8F:AF:14:D9:A5:9D:3C:EF:65:7A:C5:F5:FD:13:7D:B4:63:16:52:9E:B5:EF:47:DD:13:78:99:33:AE') {
+    throw 'AAB signing identity differs from the validated baseline'
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 foreach ($rolloutArtifact in @($rolloutApk, $rolloutBundle)) {
@@ -60,6 +68,7 @@ if (Test-Path -LiteralPath $rolloutBaseline) {
     ApkSha256 = (Get-FileHash -LiteralPath $rolloutApk -Algorithm SHA256).Hash
     AabSha256 = (Get-FileHash -LiteralPath $rolloutBundle -Algorithm SHA256).Hash
     SigningIdentity = $rolloutSigner
+    BundleSignature = 'Verified; matches APK certificate'
     ProductionEndpoint = 'https://api.farmers-hub.co.ke/'
     StagingResources = 'Absent'
     ObfuscatedFarmHubClassMappings = $rolloutObfuscatedClasses.Count

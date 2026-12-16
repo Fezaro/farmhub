@@ -1,7 +1,5 @@
 package com.farm_tech.farmhub.ui.tabs
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,23 +7,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.farm_tech.farmhub.R
 import com.farm_tech.farmhub.viewmodel.ProfileViewModel
 
 @Composable
@@ -55,39 +50,25 @@ fun ProfileScreen(
             .navigationBarsPadding()
             .padding(bottom = 24.dp)
     ) {
-        // Cover Photo
-        Box(modifier = Modifier
-            .fillMaxWidth()
-            .height(200.dp)) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_launcher_background),
-                contentDescription = "Cover Photo",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Profile Photo
-            Box(
-                modifier = Modifier
-                    .size(100.dp)
-                    .align(Alignment.BottomCenter)
-                    .offset(y = 50.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                    contentDescription = "Profile Photo",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(92.dp)
-                        .clip(CircleShape)
-                )
+        Spacer(modifier = Modifier.height(28.dp))
+        Surface(
+            modifier = Modifier.size(88.dp).align(Alignment.CenterHorizontally),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                val initials = profile?.names?.trim()?.split(Regex("\\s+"))
+                    ?.take(2)?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("")
+                if (!initials.isNullOrBlank()) {
+                    Text(initials, style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
+                } else {
+                    Icon(Icons.Default.Person, contentDescription = "Your profile",
+                        modifier = Modifier.padding(22.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
             }
         }
-
-        Spacer(modifier = Modifier.height(60.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         // Username and Email
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
@@ -102,7 +83,7 @@ fun ProfileScreen(
             if (profile != null) {
                 Text(profile.names, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Email, contentDescription = "Email", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Phone, contentDescription = "Phone number", modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(profile.phone, fontSize = 14.sp)
                 }

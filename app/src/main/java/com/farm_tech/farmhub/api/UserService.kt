@@ -68,13 +68,17 @@ interface UserService {
     fun getPost(@Path("id") id: String): Call<PostDetailResponse>
 
     @GET("messaging")
-    fun getThreads(): Call<ThreadListResponse>
+    fun getThreads(@Query("page") page: Int = 1, @Query("size") size: Int = 100): Call<ThreadListResponse>
 
     @POST("messaging/bootstrap")
     fun bootstrapConversation(): Call<com.farm_tech.farmhub.models.messaging.MessagingBootstrapResponse>
 
     @GET("messaging/messages")
-    fun getMessages(@Query("conversationId") conversationId: String): Call<MessagesResponse>
+    fun getMessages(
+        @Query("conversationId") conversationId: String,
+        @Query("page") page: Int = 1,
+        @Query("size") size: Int = 100
+    ): Call<MessagesResponse>
 
     @GET("data/counties")
     fun getCounties(@Query("county") county: String? = null): Call<CountiesResponse>

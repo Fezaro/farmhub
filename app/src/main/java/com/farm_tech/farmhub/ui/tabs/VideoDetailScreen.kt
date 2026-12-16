@@ -71,7 +71,7 @@ fun VideoDetailScreen(
     } else {
         videoViewModel.getRelatedVideos(videoId)
     }
-    val comments = videoViewModel.comments // still using static comments
+    val comments = videoViewModel.comments
 
     if (video == null) {
         // Show loading if remote list still loading
@@ -240,7 +240,7 @@ fun VideoDetailScreen(
             }
         }
 
-        item {
+        if (comments.isNotEmpty()) item {
             Card(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
